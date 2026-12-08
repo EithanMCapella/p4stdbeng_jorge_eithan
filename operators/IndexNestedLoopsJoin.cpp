@@ -24,6 +24,16 @@ IndexNestedLoopsJoin::IndexNestedLoopsJoin(Operator& outer, heapfile::HeapFile& 
 // Honor the header's contract: assert (or refuse) an already-open join
 // and a closed inner file.
 void IndexNestedLoopsJoin::open() {
+    assert(!running_ && "IndesxNestedLoopsJoin::open on an already open join");
+    assert(inner_file_->is_open() && "IndexNestedLoopsJoin::open on a closed inner file");
+    outer_->open();
+    outer_row_ = outer_->next();
+    matches_.clear();
+    position_ = 0;
+    if (outer_row_) {
+        matches_ = probe_(*outer_row_);
+    }
+    running_ = true;
 }
 
 // IndexNestedLoopsJoin::next — the next matching pair as one combined
@@ -49,6 +59,43 @@ void IndexNestedLoopsJoin::open() {
 // next outer tuple and probe again. Return nullopt once the outer side
 // is exhausted — and keep answering nullopt afterwards.
 std::optional<tuple::Tuple> IndexNestedLoopsJoin::next() {
+    // Reference: Based on the slides if we have Car and Drive tables
+    // FROM car c JOIN Driver d ON c.car_owner = d.did
+    // matches_ holds row ids of every driver whose did equals the current car row's car_owner values
+    // so outer or car could look like cid = 1 & car_owner = 42, cid = 2 & car_owner = 99, etc.
+    // so inner or driver indexed on did has rows with did 42 none on did 99
+    // so when we use matches_ we have for example the rid of driver 42, and then our inner loop fetches it and combines it
+    // as car1 + driver42 in columns what we would expect out of the sql query
+
+    //position_ is at the end of matches_ so take car 2 and probe 99, now there are no matches, so our matches_
+    // becomes empty.
+    assert(running_ && "IndexNestedLoopsJoin::next before open");
+    while (outer_row_) { // for each "car" outer row
+
+        while (position_ < matches_.size()) { // for each driver(inner row) the index found for that car (outer row)
+
+            tuple::Tuple inner = inner_file_->find(matches_[position_++]);
+            if (inner_predicate_ && !inner_predicate_(inner)) {
+                continue;
+            }
+
+            // Go over Inner's columns and append them to the outer row.
+            tuple::Tuple combined = *outer_row_;
+            for (std::size_t i = 0; i < inner.column_count(); ++i) {
+                combined.add_column(inner.column(i));
+            }
+            if (!predicate_ || predicate_(combined)) {
+                return combined;
+            }
+        }
+        // Finished the loop get the next one
+        // one index probe per outer probe
+        outer_row_ = outer_->next();
+        if (outer_row_) {
+            matches_ = probe_(*outer_row_);
+            position_ = 0;
+        }
+    }
     return std::nullopt;
 }
 
@@ -58,6 +105,12 @@ std::optional<tuple::Tuple> IndexNestedLoopsJoin::next() {
 //
 // TODO(student): implement close per the header's contract.
 void IndexNestedLoopsJoin::close() {
-}
-
+    if (running_) {
+        outer_->close();
+        outer_row_.reset();
+        matches_.clear();
+        position_ = 0;
+        running_ = false;
+        }
+    }
 }
