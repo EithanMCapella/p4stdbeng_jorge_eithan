@@ -69,6 +69,32 @@ std::optional<tuple::Tuple> IndexNestedLoopsJoin::next() {
 
     //position_ is at the end of matches_ so take car 2 and probe 99, now there are no matches, so our matches_
     // becomes empty.
+
+    /*
+     * Outer_: Outer input R
+     * inner_file_: Inner Table S
+     *
+     *
+     * Situation:
+     *
+     * (Outside While) We need to be able to go through the outer table
+     * (Inner While) We want to explore all the matches on inner index found for that outer element.
+     *
+     * Using the example of cars and drivers. A driver for example could have many cars;
+     * multiple cars can map to a singular driver id: did for this reason depending on how we read
+     * our query we have two cases. FROM car c JOIN Driver d ON c.car_owner = d.did
+     * or FROM car c JOIN Driver d ON  d.did = c.car_owner
+     *
+     * Its simple but when we move to match using the ON condition this means we have two cases:
+     * Outer -> Car
+     * Inner -> Driver
+     * 1 car could have just 1 Driver
+     *
+     * Outer -> Driver
+     * Inner -> Car
+     * 1 Driver could have many cars we need to loop through all them.
+     *
+     */
     assert(running_ && "IndexNestedLoopsJoin::next before open");
     while (outer_row_) { // for each "car" outer row
 

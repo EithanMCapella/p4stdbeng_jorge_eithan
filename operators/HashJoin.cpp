@@ -69,6 +69,32 @@ HashJoin::HashJoin(Operator& build, Operator& probe, KeyFn build_key, KeyFn prob
            "the two partition sets must agree on the bucket count");
 }
 
+    /* Phase 1 Partitioning
+     * So main idea of this phase is preparation. We can't fit a huge table into memory
+     * So we split both join tables (R Build & S Probe) into small buckets or pieces that can.
+     *
+     * How? by Hashing every row's key, and writing to the partition
+     * Since we have the same hash on both equal keys land in the same bucket.
+     * Slide 26-27 THat is R and S
+     * Slide 25 goes for both partitions
+     *
+     * td;dr Phase 1 prepare both tables by partitioning them into smaller buckets
+     *
+     * Phase 2 actual join
+     * We now have the two tables partitioned now we need to start the actual joining
+     * S or Probe Partition becomes the left partition in our slide. Since we are probing it,
+     * using it as our input.
+     *
+     * Build, load R bucket into in memory hash table
+     * Probe, Read S bucket row by row and look at each row's key in the table.
+     *
+     * The idea is to read S, our input partition,
+     * use its key to look up matching rows in R Partition, in the in memory table.
+     * Combine S + R together, and hand each pair back.
+     * When S bucket is done, load the next R bucket and repeat.
+     */
+
+
 // HashJoin::partition_side — Phase I for one side: pull the child to
 // exhaustion and route every row into its bucket. One insert per row —
 // pins live inside the call.
@@ -83,9 +109,12 @@ HashJoin::HashJoin(Operator& build, Operator& probe, KeyFn build_key, KeyFn prob
 // canonicalized — equal values land in equal buckets.
 void HashJoin::partition_side(Operator& child, const KeyFn& key,
                               Partitions& partitions) {
-    (void)child;
-    (void)key;
-    (void)partitions;
+    // We need to fill out the partition side, so for every row compute the bucket and write it
+    while (const std::optional<tuple::Tuple> row = child.next()) { // go through every row
+        // for each row find the hash key value and use mod to place it into a bucket
+        const std::size_t bucket = hash_key(key(*row)) % partitions.bucket_count();
+        partitions.write(bucket, *row);
+    }
 }
 
 // HashJoin::load_partition — Phase II's per-pair setup: build the
@@ -119,6 +148,18 @@ void HashJoin::load_partition(std::size_t index) {
 // sets (create()); route each side with partition_side (build first,
 // then probe); load_partition(0); set running_.
 void HashJoin::open() {
+    assert(!running_ && "HashJoin::open on an already open join");
+    build_->open();
+    probe_->open();
+    build_partitions_->create(); // B-1 buckets for partitions one for probe
+    probe_partitions_->create();
+    // Building each partition and readying it up.
+    partition_side(*build_, build_key_, *build_partitions_);
+    partition_side(*probe_, probe_key_, *probe_partitions_);
+    // Phase 2 load bucket pair 0 into memory
+    load_partition(0);
+    running_ = true;
+
 }
 
 // HashJoin::next — Phase II, streamed partition pair by partition pair
