@@ -137,6 +137,7 @@ void HashJoin::load_partition(std::size_t index) {
     if (index >= build_partitions_->bucket_count()) {
         past_bucket_count_ = true;
         probe_row_.reset();
+        return;
     }
 
     // Build - Read build box index into memory, grouping the rows by key.
@@ -208,6 +209,32 @@ void HashJoin::open() {
 // run. Honor the header's contract: assert next() is not called before
 // open().
 std::optional<tuple::Tuple> HashJoin::next() {
+    assert(running_ && "HashJoin::next before open");
+
+    while (!past_bucket_count_) {
+        while (probe_row_) {
+            const auto group = table_.find(probe_key_(*probe_row_));
+            if (group != table_.end()) {
+                const std::vector<tuple::Tuple> &matches = group->second;
+                while (match_position_ < matches.size()) {
+                    const tuple::Tuple &build_row = matches[match_position_++];
+                    tuple::Tuple combined = *probe_row_;
+                    for (std::size_t i = 0; i < build_row.column_count(); ++i) {
+                        combined.add_column(build_row.column(i));
+                    }
+
+                    if (!predicate_ || predicate_(combined)) {
+                        return combined;
+                    }
+                }
+            }
+            // This probe row is done, move to the next one
+            probe_row_ = probe_partitions_->scan_next();
+            match_position_ = 0;
+        }
+        // load the next box pair.
+        load_partition(partition_index_ + 1);
+    }
     return std::nullopt;
 }
 
