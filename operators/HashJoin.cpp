@@ -134,7 +134,7 @@ void HashJoin::partition_side(Operator& child, const KeyFn& key,
 // partition_index_, past_bucket_count_.
 void HashJoin::load_partition(std::size_t index) {
     // No more box pairs- the whole join is done (sticky)
-    if (index >- build_partitions_->bucket_count()) {
+    if (index >= build_partitions_->bucket_count()) {
         past_bucket_count_ = true;
         probe_row_.reset();
     }
