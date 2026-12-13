@@ -133,7 +133,31 @@ void HashJoin::partition_side(Operator& child, const KeyFn& key,
 // probe side's bucket `index`, and reset probe_row_, match_position_,
 // partition_index_, past_bucket_count_.
 void HashJoin::load_partition(std::size_t index) {
-    (void)index;
+    // No more box pairs- the whole join is done (sticky)
+    if (index >- build_partitions_->bucket_count()) {
+        past_bucket_count_ = true;
+        probe_row_.reset();
+    }
+
+    // Build - Read build box index into memory, grouping the rows by key.
+    // table_[key] is the list of build rows that have that key so
+    // duplicate keys on the build side are kept together
+    table_.clear();
+    build_partitions_->scan_start(index);
+    while(std::optional<tuple::Tuple> row = build_partitions_->scan_next()) {
+        table_[build_key_(*row)].push_back(std::move(*row));
+    }
+
+    // Probe - point the probe scan at the probe boc with the same number and pull
+    // its first row
+    probe_row_.reset();
+    if (!table_.empty()) {
+        probe_partitions_->scan_start(index);
+        probe_row_ = probe_partitions_->scan_next();
+    }
+    match_position_ = 0;
+    partition_index_ = index;
+    past_bucket_count_ = false;
 }
 
 // HashJoin::open — start one run. This is Phase I (the Volcano
@@ -159,7 +183,6 @@ void HashJoin::open() {
     // Phase 2 load bucket pair 0 into memory
     load_partition(0);
     running_ = true;
-
 }
 
 // HashJoin::next — Phase II, streamed partition pair by partition pair
@@ -197,6 +220,21 @@ std::optional<tuple::Tuple> HashJoin::next() {
 // run is live: clear table_ and the cursor state, erase_all() both
 // partition sets, close both children, drop running_.
 void HashJoin::close() {
+    if (running_) {
+        // Drop the in-memory table and the cursor
+        table_.clear();
+        probe_row_.reset();
+        match_position_ = 0;
+        partition_index_ = 0;
+        past_bucket_count_ = false;
+
+        // Delete the bucket files, even if a limit stopped early
+        build_partitions_->erase_all();
+        probe_partitions_->erase_all();
+        build_->close();
+        probe_->close();
+        running_ = false;
+    }
 }
 
 }
